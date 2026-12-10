@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -173,6 +174,13 @@ class TestCollectOnce:
         assert all(ts is not None and ts % 300 == 0 for ts in source.window_requests)
 
 
+def database_error(message: str, code: int) -> sqlite3.OperationalError:
+    """An error carrying the result code SQLite attaches to real failures."""
+    error = sqlite3.OperationalError(message)
+    error.sqlite_errorcode = code
+    return error
+
+
 class TestRunForever:
     def test_failed_window_is_retried_next_run(
         self, source: FakeSource, store: Store, caplog: pytest.LogCaptureFixture
@@ -219,6 +227,65 @@ class TestRunForever:
 
         assert "Collection failed" in caplog.text
         assert NEWEST in store.collected_timestamps("5m", since=0)
+
+    def test_keeps_going_when_the_database_is_busy(
+        self,
+        source: FakeSource,
+        store: Store,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        save_snapshot = store.save_snapshot
+        calls = 0
+
+        def busy_once(*args: Any, **kwargs: Any) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise database_error("database is locked", sqlite3.SQLITE_BUSY)
+            return save_snapshot(*args, **kwargs)
+
+        monkeypatch.setattr(store, "save_snapshot", busy_once)
+        sleeps: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) == 2:
+                raise KeyboardInterrupt
+
+        with caplog.at_level(logging.WARNING), pytest.raises(KeyboardInterrupt):
+            run_forever(source, store, 90, clock=lambda: NOW, sleep=sleep)
+
+        assert "Database is busy, will retry next window: database is locked" in caplog.text
+        assert NEWEST in store.collected_timestamps("5m", since=0)
+
+    def test_stops_when_the_database_cannot_be_written(
+        self, source: FakeSource, store: Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def read_only(*args: Any, **kwargs: Any) -> bool:
+            raise database_error("attempt to write a readonly database", sqlite3.SQLITE_READONLY)
+
+        monkeypatch.setattr(store, "save_snapshot", read_only)
+
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            run_forever(source, store, 90, clock=lambda: NOW, sleep=lambda _: None)
+
+    def test_prunes_even_when_the_download_fails(self, source: FakeSource, store: Store) -> None:
+        old = NEWEST - 91 * SECONDS_PER_DAY
+        store.save_snapshot("5m", old, {560: window(560, old)}, collected_at=old)
+
+        def no_mapping() -> Mapping[int, Item]:
+            raise ApiError("/mapping returned HTTP 503")
+
+        source.mapping = no_mapping
+
+        def stop(_: float) -> None:
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            run_forever(source, store, 90, clock=lambda: NOW, sleep=stop)
+
+        assert old not in store.collected_timestamps("5m", since=0)
 
     def test_prunes_old_data_each_run(self, source: FakeSource, store: Store) -> None:
         old = NEWEST - 91 * SECONDS_PER_DAY

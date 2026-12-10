@@ -2,6 +2,7 @@
 
 import logging
 import math
+import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -100,17 +101,34 @@ def run_forever(
 ) -> None:
     """Collect every five minutes until interrupted.
 
-    Windows that fail to download are retried on later runs while they are still inside
-    the backfill period.
+    Windows that fail to download, or to save because another process holds the
+    database, are retried on later runs while they are still inside the backfill period.
+    Any other database error, such as a read-only or damaged file, stops the collector.
     """
     while True:
         now = clock()
-        try:
-            collect_once(client, store, now)
-        except ApiError as exc:
-            log.warning("Collection failed, will retry next window: %s", exc)
-        prune(store, now, retention_days)
+        _attempt(collect_once, client, store, now)
+        _attempt(prune, store, now, retention_days)
         sleep(seconds_until_next_run(clock()))
+
+
+def _attempt(step: Callable[..., object], *args: object) -> None:
+    """Run one part of a round, leaving a failed download or a busy database for the next."""
+    try:
+        step(*args)
+    except ApiError as exc:
+        log.warning("Collection failed, will retry next window: %s", exc)
+    except sqlite3.OperationalError as exc:
+        if not _is_busy(exc):
+            raise
+        log.warning("Database is busy, will retry next window: %s", exc)
+
+
+def _is_busy(error: sqlite3.OperationalError) -> bool:
+    """Whether another connection held the database, which clears without any action."""
+    # Extended codes such as SQLITE_BUSY_SNAPSHOT keep the primary code in the low byte.
+    code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def seed(client: PriceSource, store: Store, item_ids: Sequence[int], timestep: str) -> int:
