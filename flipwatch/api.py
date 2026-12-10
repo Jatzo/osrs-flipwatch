@@ -16,6 +16,8 @@ from flipwatch.models import Item, LatestPrice, PriceWindow
 
 MAPPING_TTL_SECONDS = 24 * 60 * 60
 LATEST_TTL_SECONDS = 60
+# Every dashboard page and every open tab's alert check reads the hourly averages.
+HOURLY_TTL_SECONDS = 60
 # The dashboard can ask for the same item's history on every page view.
 TIMESERIES_TTL_SECONDS = 5 * 60
 
@@ -112,8 +114,19 @@ class PricesClient:
         return self._window("/5m", "5m", timestamp)
 
     def one_hour(self, timestamp: int | None = None) -> Mapping[int, PriceWindow]:
-        """Return one hour averages for every item that traded in the window."""
-        return self._window("/1h", "1h", timestamp)
+        """Return one hour averages for every item that traded in the window.
+
+        Without a timestamp this is the most recent window, cached for 60 seconds. A
+        past window is fetched each time.
+        """
+        if timestamp is not None:
+            return self._window("/1h", "1h", timestamp)
+        cached = self._cache.get("1h")
+        if cached is not None:
+            return cached
+        windows = self._window("/1h", "1h", None)
+        self._cache.put("1h", windows, HOURLY_TTL_SECONDS)
+        return windows
 
     def timeseries(self, item_id: int, timestep: str = "5m") -> list[PriceWindow]:
         """Return up to 365 recent windows for one item, oldest first. Cached for 5 minutes."""

@@ -7,6 +7,7 @@ import pytest
 import respx
 
 from flipwatch.api import (
+    HOURLY_TTL_SECONDS,
     LATEST_TTL_SECONDS,
     MAPPING_TTL_SECONDS,
     TIMESERIES_TTL_SECONDS,
@@ -121,6 +122,35 @@ def test_latest_is_cached_for_a_minute(
 
     clock.advance(1)
     client.latest()
+    assert route.call_count == 2
+
+
+def test_latest_hour_is_cached_for_a_minute(
+    client: PricesClient,
+    api: respx.MockRouter,
+    clock: FakeClock,
+    one_hour_payload: dict[str, Any],
+) -> None:
+    route = api.get("/1h").respond(json=one_hour_payload)
+
+    client.one_hour()
+    clock.advance(HOURLY_TTL_SECONDS - 1)
+    client.one_hour()
+    assert route.call_count == 1
+
+    clock.advance(1)
+    client.one_hour()
+    assert route.call_count == 2
+
+
+def test_past_hour_is_not_cached(
+    client: PricesClient, api: respx.MockRouter, one_hour_payload: dict[str, Any]
+) -> None:
+    route = api.get("/1h").respond(json=one_hour_payload)
+
+    client.one_hour(timestamp=1_791_064_800)
+    client.one_hour(timestamp=1_791_064_800)
+
     assert route.call_count == 2
 
 
