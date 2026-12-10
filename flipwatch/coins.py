@@ -12,7 +12,10 @@ def parse_coins(value: str) -> int:
     if match is None:
         raise ValueError(f"not an amount of coins: {value}")
     number, suffix = match.groups()
-    coins = round(float(number) * _SUFFIXES[suffix])
+    try:
+        coins = round(float(number) * _SUFFIXES[suffix])
+    except OverflowError:
+        raise ValueError(f"not an amount of coins: {value}") from None
     if coins <= 0:
         raise ValueError(f"must be greater than zero, got {value}")
     return coins
