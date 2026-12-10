@@ -1,5 +1,6 @@
 """Dashboard pages."""
 
+import re
 from typing import Any
 
 from flask import Blueprint, abort, jsonify, redirect, render_template, request, url_for
@@ -10,14 +11,20 @@ from flipwatch.api import ApiError
 from flipwatch.config import EXCLUDED_ITEM_IDS
 from flipwatch.models import Alert, Item, LatestPrice, Opportunity, PriceWindow
 from flipwatch.planner import ROUND_HOURS, make_plan, plan_scan_settings
-from flipwatch.runner import STRATEGIES, BacktestRequestError, run_and_save
+from flipwatch.runner import BACKTEST_DEFAULTS, STRATEGIES, BacktestRequestError, run_and_save
 from flipwatch.scanner import ScanSettings, assess, margin_at, rank, scan
+from flipwatch.store import MAX_INTEGER
 from flipwatch.web import forms, market
 from flipwatch.web.context import dashboard, store
 
 bp = Blueprint("dashboard", __name__)
 
 MAX_OPPORTUNITY_ROWS = 200
+# An id too large for the database cannot exist, so the address is treated as unknown.
+_ID = f"int(max={MAX_INTEGER})"
+# A path on this site: a slash, then printable ASCII. Browsers drop tabs and newlines
+# from an address, so "/<tab>/example.com" would otherwise leave the site.
+_LOCAL_PATH = re.compile(r"/[!-~]*")
 
 Page = str | Response | tuple[str | Response, int]
 
@@ -89,7 +96,7 @@ def plan() -> Page:
     )
 
 
-@bp.get("/item/<int:item_id>")
+@bp.get(f"/item/<{_ID}:item_id>")
 def item(item_id: int) -> Page:
     app = dashboard()
     chart_range = request.args.get("range", "24h")
@@ -155,12 +162,12 @@ def watchlist_add() -> Page:
     return _watch(matches[0].id, url_for("dashboard.watchlist"))
 
 
-@bp.post("/watchlist/<int:item_id>/add")
+@bp.post(f"/watchlist/<{_ID}:item_id>/add")
 def watch_item(item_id: int) -> Page:
     return _watch(item_id, url_for("dashboard.item", item_id=item_id))
 
 
-@bp.post("/watchlist/<int:item_id>/remove")
+@bp.post(f"/watchlist/<{_ID}:item_id>/remove")
 def unwatch_item(item_id: int) -> Page:
     store().unwatch(item_id)
     return redirect(_safe_next(url_for("dashboard.watchlist")))
@@ -175,7 +182,7 @@ def backtests() -> Page:
 @bp.post("/backtests")
 def start_backtest() -> Page:
     backtest, form = forms.backtest_request(request.form)
-    if form.errors:
+    if backtest is None:
         return _render_backtests(form, status=400)
     try:
         saved = run_and_save(store(), backtest, dashboard().clock())
@@ -185,7 +192,7 @@ def start_backtest() -> Page:
     return redirect(url_for("dashboard.backtest", run_id=saved.run_id))
 
 
-@bp.get("/backtests/<int:run_id>")
+@bp.get(f"/backtests/<{_ID}:run_id>")
 def backtest(run_id: int) -> Page:
     result = store().backtest_run(run_id)
     if result is None:
@@ -232,7 +239,7 @@ def mark_alerts_read() -> Page:
 def check_alerts() -> Page:
     """Raise any new alerts, then return every alert after the one the page last saw."""
     app = dashboard()
-    since = request.args.get("since", type=int, default=0)
+    since = max(0, min(request.args.get("since", type=int, default=0), MAX_INTEGER))
     error = None
     try:
         check_for_alerts(app.client, store(), app.settings.alerts, app.clock())
@@ -280,13 +287,23 @@ def _judge_by_scan_defaults(
 def _watch(item_id: int, default_next: str) -> Page:
     if item_id in EXCLUDED_ITEM_IDS:
         return _render_watchlist(error="That item is excluded from tracking.", status=400)
+    try:
+        known = item_id in dashboard().client.mapping()
+    except ApiError as exc:
+        return _render_watchlist(api_error=str(exc), status=502)
+    if not known:
+        abort(404)
     store().watch(item_id, added_at=int(dashboard().clock()))
     return redirect(_safe_next(default_next))
 
 
 def _render_backtests(form: forms.Form, status: int = 200) -> Page:
     page = render_template(
-        "backtests.html", runs=store().backtest_runs(), form=form, strategies=list(STRATEGIES)
+        "backtests.html",
+        runs=store().backtest_runs(),
+        form=form,
+        strategies=list(STRATEGIES),
+        defaults=BACKTEST_DEFAULTS,
     )
     return page, status
 
@@ -305,7 +322,7 @@ def _alert_json(alert: Alert) -> dict[str, Any]:
 def _safe_next(default: str) -> str:
     """Only follow a `next` value that stays on this site."""
     target = request.form.get("next", "")
-    # Browsers read a backslash as a slash, so a leading slash and backslash leaves the site.
-    if target.startswith("/") and not target.startswith(("//", "/\\")):
+    # Browsers read a backslash as a slash, so one anywhere in the path is refused.
+    if _LOCAL_PATH.fullmatch(target) and not target.startswith("//") and "\\" not in target:
         return target
     return default

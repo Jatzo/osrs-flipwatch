@@ -33,7 +33,7 @@
 {% if api_error %}
   <p class="notice error">Prices could not be loaded from the OSRS Wiki: {{ api_error }}. Try again in a minute.</p>
 {% elif not opportunities %}
-  <p class="empty">No flips match these filters right now.</p>
+  <p class="empty">No flips match these filters right now. Lower a floor to see more, for example set Min profit to 0.</p>
 {% else %}
   <p class="meta">
     Showing {{ opportunities | length }} of {{ total }} {{ "flip" if total == 1 else "flips" }}. Click a column to sort.

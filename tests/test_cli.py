@@ -128,7 +128,10 @@ def test_no_matches(fake_client: FakeClient, capsys: pytest.CaptureFixture[str])
     # The free to play items in the fixtures all have margins below the default floors.
     assert run(fake_client, "--f2p") == 0
 
-    assert capsys.readouterr().out.strip() == "No flips match the current filters."
+    assert capsys.readouterr().out.splitlines() == [
+        "No flips match the current filters.",
+        "Lower a floor to see more, for example --min-profit 0.",
+    ]
 
 
 def test_members_and_f2p_are_mutually_exclusive(fake_client: FakeClient) -> None:
@@ -369,6 +372,56 @@ class TestBacktest:
             run_command(fake_client, "backtest", *args)
 
         assert exit_info.value.code == 2
+
+
+class TestBacktestOptionsOutOfRange:
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (["--days", str(10**20)], "argument --days: must be a whole number from 1 to 3,650"),
+            (["--top", str(10**20)], "argument --top: must be a whole number from 1 to 10,000"),
+            (["--offer-hours", "0.0001"], "argument --offer-hours: must be from one second to"),
+            (["--offer-hours", "1e308"], "argument --offer-hours: must be from one second to"),
+            (["--fill-share", "0"], "argument --fill-share: must be a percentage above 0"),
+            (["--fill-share", "150"], "argument --fill-share: must be a percentage above 0"),
+            (["--items", "whip"], "argument --items: should be item ids"),
+        ],
+    )
+    def test_the_option_is_named_and_nothing_runs(
+        self,
+        fake_client: FakeClient,
+        capsys: pytest.CaptureFixture[str],
+        market_db: Path,
+        args: list[str],
+        message: str,
+    ) -> None:
+        with pytest.raises(SystemExit) as exit_info:
+            run_command(fake_client, "backtest", *args)
+
+        assert exit_info.value.code == 2
+        assert message in capsys.readouterr().err
+        with Store.open(market_db) as store:
+            assert store.backtest_runs() == []
+
+    def test_item_ids_may_be_separated_by_commas(
+        self, fake_client: FakeClient, capsys: pytest.CaptureFixture[str], market_db: Path
+    ) -> None:
+        assert run_command(fake_client, "backtest", "--days", "1", "--items", "1,2") == 0
+
+        assert ", 2 items, " in capsys.readouterr().out
+
+
+def test_database_that_cannot_be_opened_gives_a_plain_message(
+    fake_client: FakeClient,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("FLIPWATCH_DB_PATH", str(tmp_path / "missing" / "flipwatch.sqlite3"))
+
+    assert run_command(fake_client, "collect", "--once") == 1
+
+    assert "error: the database could not be used" in capsys.readouterr().err
 
 
 class TestWithoutUserAgent:

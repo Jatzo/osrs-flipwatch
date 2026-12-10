@@ -3,21 +3,29 @@
 import argparse
 import logging
 import math
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from flipwatch import collector
 from flipwatch.api import TIMESTEP_SECONDS, ApiError, PricesClient
-from flipwatch.backtest import BacktestResult, BacktestSettings
+from flipwatch.backtest import BacktestResult
 from flipwatch.coins import parse_coins
 from flipwatch.config import ConfigError, Settings, load_settings, require_user_agent
 from flipwatch.models import Opportunity
 from flipwatch.planner import ROUND_HOURS, Plan, PlanSettings, make_plan, plan_scan_settings
-from flipwatch.runner import STRATEGIES, BacktestRequest, BacktestRequestError, run_and_save
+from flipwatch.runner import (
+    BACKTEST_DEFAULTS,
+    STRATEGIES,
+    BacktestInput,
+    BacktestInputError,
+    BacktestRequestError,
+    read_backtest_request,
+    run_and_save,
+)
 from flipwatch.scanner import NoLimitPolicy, ScanSettings, SortKey, rank, scan
 from flipwatch.store import Store, StoreError
 
@@ -51,6 +59,9 @@ def main(
         return args.run(args, runtime)
     except (ConfigError, ApiError, StoreError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as exc:
+        print(f"error: the database could not be used: {exc}", file=sys.stderr)
         return 1
 
 
@@ -177,70 +188,64 @@ def _add_status_command(commands: argparse._SubParsersAction) -> None:
 
 
 def _add_backtest_command(commands: argparse._SubParsersAction) -> None:
-    defaults = BacktestSettings()
-    request_defaults = BacktestRequest()
+    defaults = BACKTEST_DEFAULTS
     backtest_parser = commands.add_parser(
         "backtest",
         help="test a strategy against stored price history",
         description="Replay stored price history through a strategy with a conservative "
         "fill model. The result is an estimate, not a promise of future profit.",
     )
+    # Values are passed on as typed. `read_backtest_request` checks and converts them, so
+    # the dashboard form and this command accept exactly the same things.
     backtest_parser.add_argument(
         "--strategy",
         choices=list(STRATEGIES),
-        default="margin",
-        help="strategy to test (default margin)",
+        default="",
+        help=f"strategy to test (default {defaults.strategy})",
     )
     period = backtest_parser.add_mutually_exclusive_group()
     period.add_argument(
         "--days",
-        type=_positive_int,
-        default=request_defaults.days,
-        help="test the most recent number of days of stored data "
-        f"(default {request_defaults.days})",
+        default="",
+        help=f"test the most recent number of days of stored data (default {defaults.days})",
     )
-    period.add_argument("--start", type=_parse_date, help="first day to test, YYYY-MM-DD in UTC")
+    period.add_argument("--start", default="", help="first day to test, YYYY-MM-DD in UTC")
     backtest_parser.add_argument(
         "--end",
-        type=_parse_date,
+        default="",
         help="day to stop before, YYYY-MM-DD in UTC (default: end of stored data)",
     )
     universe = backtest_parser.add_mutually_exclusive_group()
-    universe.add_argument(
-        "--items", nargs="+", type=_positive_int, metavar="ITEM_ID", help="items to trade"
-    )
+    universe.add_argument("--items", nargs="+", metavar="ITEM_ID", help="items to trade")
     universe.add_argument(
         "--top",
-        type=_positive_int,
-        default=request_defaults.top,
-        help=f"trade the most traded items in the period (default {request_defaults.top})",
+        default="",
+        help=f"trade the most traded items in the period (default {defaults.top})",
     )
     backtest_parser.add_argument(
         "--capital",
-        type=_coins,
-        default=defaults.starting_capital,
+        default="",
         help="starting coins, for example 50m or 1.5b (default 50m)",
     )
     backtest_parser.add_argument(
         "--timestep",
         choices=list(TIMESTEP_SECONDS),
-        default="5m",
-        help="stored window size to replay (default 5m)",
+        default="",
+        help=f"stored window size to replay (default {defaults.timestep})",
     )
     backtest_parser.add_argument(
         "--fill-share",
-        type=_non_negative_float,
-        default=defaults.fill_share * 100,
+        default="",
         metavar="PERCENT",
-        help="share of each later window's volume an offer can fill (default 10)",
+        help="share of each later window's volume an offer can fill "
+        f"(default {defaults.fill_share})",
     )
     backtest_parser.add_argument(
         "--offer-hours",
-        type=_positive_float,
-        default=defaults.offer_lifetime_seconds / 3600,
-        help="hours before an unfilled offer is cancelled (default 4)",
+        default="",
+        help=f"hours before an unfilled offer is cancelled (default {defaults.offer_hours})",
     )
-    backtest_parser.set_defaults(run=run_backtest_command)
+    backtest_parser.set_defaults(run=run_backtest_command, parser=backtest_parser)
 
 
 def _add_plan_command(commands: argparse._SubParsersAction) -> None:
@@ -290,6 +295,7 @@ def run_scan(args: argparse.Namespace, runtime: Runtime) -> int:
     opportunities = rank(found, args.sort)
     if not opportunities:
         print("No flips match the current filters.")
+        print("Lower a floor to see more, for example --min-profit 0.")
         return 0
 
     shown = opportunities[: args.top]
@@ -403,25 +409,31 @@ def run_status(args: argparse.Namespace, runtime: Runtime) -> int:
 
 
 def run_backtest_command(args: argparse.Namespace, runtime: Runtime) -> int:
+    try:
+        request = read_backtest_request(
+            BacktestInput(
+                strategy=args.strategy,
+                timestep=args.timestep,
+                days=args.days,
+                start=args.start,
+                end=args.end,
+                items=" ".join(args.items or ()),
+                top=args.top,
+                capital=args.capital,
+                fill_share=args.fill_share,
+                offer_hours=args.offer_hours,
+            )
+        )
+    except BacktestInputError as exc:
+        # argparse reports one bad option at a time, so the first problem is shown its way.
+        first = exc.problems[0]
+        args.parser.error(f"argument --{first.field.replace('_', '-')}: {first.message}")
+
     db_path = runtime.settings.db_path
     if not Path(db_path).exists():
         print(f"No database at {db_path} yet. Run flipwatch collect to start one.")
         return 1
     try:
-        request = BacktestRequest(
-            strategy=args.strategy,
-            timestep=args.timestep,
-            days=args.days,
-            start=args.start,
-            end=args.end,
-            item_ids=tuple(args.items or ()),
-            top=args.top,
-            settings=BacktestSettings(
-                starting_capital=args.capital,
-                fill_share=args.fill_share / 100,
-                offer_lifetime_seconds=round(args.offer_hours * 3600),
-            ),
-        )
         with Store.open(db_path) as store:
             saved = run_and_save(store, request, runtime.clock())
     except (BacktestRequestError, ValueError) as exc:
@@ -547,14 +559,6 @@ def _coins(value: str) -> int:
         raise argparse.ArgumentTypeError(str(exc)) from None
 
 
-def _parse_date(value: str) -> int:
-    try:
-        day = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"dates look like 2026-10-01, got {value}") from None
-    return int(day.timestamp())
-
-
 def _whole_number(value: str) -> int:
     try:
         return int(value)
@@ -590,13 +594,6 @@ def _confidence(value: str) -> int:
     number = _whole_number(value)
     if not 0 <= number <= 100:
         raise argparse.ArgumentTypeError(f"must be 0 to 100, got {value}")
-    return number
-
-
-def _positive_float(value: str) -> float:
-    number = _number(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError(f"must be greater than zero, got {value}")
     return number
 
 

@@ -19,13 +19,13 @@
         <option value="1h" {% if form.values.timestep == "1h" %}selected{% endif %}>1 hour</option>
       </select>
     </label>
-    <label>Days <input name="days" inputmode="numeric" value="{{ form.values.days }}" placeholder="7"></label>
+    <label>Days <input name="days" inputmode="numeric" value="{{ form.values.days }}" placeholder="{{ defaults.days }}"></label>
     <label>Start date <input name="start" type="date" value="{{ form.values.start }}"></label>
-    <label>Top items <input name="top" inputmode="numeric" value="{{ form.values.top }}" placeholder="50"></label>
+    <label>Top items <input name="top" inputmode="numeric" value="{{ form.values.top }}" placeholder="{{ defaults.top }}"></label>
     <label>Or item ids <input name="items" value="{{ form.values["items"] }}" placeholder="4151 11802"></label>
     <label>Capital <input name="capital" value="{{ form.values.capital }}" placeholder="50m"></label>
-    <label>Fill share % <input name="fill_share" inputmode="decimal" value="{{ form.values.fill_share }}" placeholder="10"></label>
-    <label>Offer hours <input name="offer_hours" inputmode="decimal" value="{{ form.values.offer_hours }}" placeholder="4"></label>
+    <label>Fill share % <input name="fill_share" inputmode="decimal" value="{{ form.values.fill_share }}" placeholder="{{ defaults.fill_share }}"></label>
+    <label>Offer hours <input name="offer_hours" inputmode="decimal" value="{{ form.values.offer_hours }}" placeholder="{{ defaults.offer_hours }}"></label>
     <button type="submit">Run</button>
   </form>
   <p class="meta">A start date replaces days. Item ids replace top items. Long periods can take a few seconds.</p>

@@ -94,6 +94,8 @@ _ALERT_COLUMNS = (
     "margin, roi, potential_profit, confidence, read"
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
+# The largest whole number SQLite can store. A bigger one cannot be a row id.
+MAX_INTEGER = 2**63 - 1
 
 
 class StoreError(Exception):

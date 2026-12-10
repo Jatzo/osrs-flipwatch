@@ -7,15 +7,32 @@ a message instead of an error page.
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 
-from flipwatch.backtest import BacktestSettings
 from flipwatch.coins import parse_coins
 from flipwatch.planner import PlanSettings
-from flipwatch.runner import STRATEGIES, BacktestRequest
+from flipwatch.runner import (
+    BACKTEST_DEFAULTS,
+    BacktestInput,
+    BacktestInputError,
+    BacktestRequest,
+    read_backtest_request,
+)
 from flipwatch.scanner import NoLimitPolicy, ScanSettings
 
 MEMBERSHIP = {"any": None, "members": True, "f2p": False}
+# The name each backtest field has on the page, which starts the notice about it.
+_BACKTEST_LABELS = {
+    "strategy": "Strategy",
+    "timestep": "Windows",
+    "days": "Days",
+    "start": "Start date",
+    "end": "End date",
+    "items": "Items",
+    "top": "Top items",
+    "capital": "Starting capital",
+    "fill_share": "Fill share",
+    "offer_hours": "Offer hours",
+}
 
 
 @dataclass
@@ -69,44 +86,17 @@ def scan_settings(args: Mapping[str, str]) -> tuple[ScanSettings, Form]:
     return settings, form
 
 
-def backtest_request(args: Mapping[str, str]) -> tuple[BacktestRequest, Form]:
-    defaults = BacktestSettings()
-    request_defaults = BacktestRequest()
-    form = Form()
-    strategy = form.choice(args, "strategy", list(STRATEGIES), "margin")
-    timestep = form.choice(args, "timestep", ["5m", "1h"], "5m")
-    days = form.number(args, "days", "Days", request_defaults.days)
-    top = form.number(args, "top", "Top items", request_defaults.top)
-    fill_share = form.number(args, "fill_share", "Fill share", defaults.fill_share * 100)
-    offer_hours = form.number(
-        args, "offer_hours", "Offer hours", defaults.offer_lifetime_seconds / 3600
-    )
-    capital = _capital(args, form, defaults.starting_capital)
-    item_ids = _item_ids(args, form)
-    start = _date(args, form, "start", "Start date")
-
-    if days < 1 or top < 1 or not 0 < fill_share <= 100 or offer_hours <= 0:
-        form.errors.append(
-            "Days and top items must be at least 1, fill share between 0 and 100 "
-            "and offer hours above 0."
-        )
-        days, top = request_defaults.days, request_defaults.top
-        fill_share = defaults.fill_share * 100
-        offer_hours = defaults.offer_lifetime_seconds / 3600
-
-    request = BacktestRequest(
-        strategy=strategy,
-        timestep=timestep,
-        days=int(days),
-        start=start,
-        item_ids=item_ids,
-        top=int(top),
-        settings=BacktestSettings(
-            starting_capital=capital,
-            fill_share=fill_share / 100,
-            offer_lifetime_seconds=round(offer_hours * 3600),
-        ),
-    )
+def backtest_request(args: Mapping[str, str]) -> tuple[BacktestRequest | None, Form]:
+    """Read the backtest form. Returns no request when a field is wrong."""
+    form = Form(values={name: args.get(name, "").strip() for name in _BACKTEST_LABELS})
+    try:
+        request = read_backtest_request(BacktestInput(**form.values))
+    except BacktestInputError as exc:
+        form.errors += [f"{_BACKTEST_LABELS[p.field]} {p.message}." for p in exc.problems]
+        request = None
+    # The two drop-down lists show the default as chosen when nothing was picked.
+    for name in ("strategy", "timestep"):
+        form.values[name] = form.values[name] or getattr(BACKTEST_DEFAULTS, name)
     return request, form
 
 
@@ -137,25 +127,3 @@ def _capital(args: Mapping[str, str], form: Form, default: int) -> int:
     except ValueError:
         form.errors.append("Starting capital should look like 50m, 1.5b or 250000.")
         return default
-
-
-def _item_ids(args: Mapping[str, str], form: Form) -> tuple[int, ...]:
-    raw = args.get("items", "").strip()
-    form.values["items"] = raw
-    parts = raw.replace(",", " ").split()
-    if not all(part.isdigit() for part in parts):
-        form.errors.append("Items should be item ids separated by spaces or commas.")
-        return ()
-    return tuple(int(part) for part in parts)
-
-
-def _date(args: Mapping[str, str], form: Form, name: str, label: str) -> int | None:
-    raw = args.get(name, "").strip()
-    form.values[name] = raw
-    if not raw:
-        return None
-    try:
-        return int(datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=UTC).timestamp())
-    except ValueError:
-        form.errors.append(f"{label} should look like 2026-10-01.")
-        return None

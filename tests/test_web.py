@@ -63,6 +63,12 @@ class TestOpportunities:
         assert "Death rune" in page
         assert "Tormented synapse" not in page
 
+    def test_empty_result_says_how_to_see_more(self, client: FlaskClient) -> None:
+        page = text(client.get("/?min_margin=999999999"))
+
+        assert "No flips match these filters right now." in page
+        assert "set Min profit to 0" in page
+
     def test_bad_filter_value_is_reported_and_ignored(self, client: FlaskClient) -> None:
         page = text(client.get("/?min_margin=lots"))
 
@@ -224,11 +230,41 @@ class TestWatchlist:
         assert response.headers["Location"] == f"/item/{WHIP}"
         assert "Remove from watchlist" in text(client.get(f"/item/{WHIP}"))
 
-    @pytest.mark.parametrize("target", ["//example.com", "https://example.com", "/\\example.com"])
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "//example.com",
+            "https://example.com",
+            "/\\example.com",
+            "/\t/example.com",
+            "/\n/example.com",
+            "/item/1\\example.com",
+        ],
+    )
     def test_next_cannot_leave_the_site(self, client: FlaskClient, target: str) -> None:
         response = client.post(f"/watchlist/{WHIP}/add", data={"next": target})
 
         assert response.headers["Location"] == f"/item/{WHIP}"
+
+    def test_unknown_item_is_not_stored(self, client: FlaskClient, db_path: Path) -> None:
+        assert client.post("/watchlist/999999/add").status_code == 404
+
+        with Store.open(db_path) as store:
+            assert store.watchlist() == []
+
+    def test_nothing_is_stored_when_the_item_list_cannot_be_loaded(
+        self, client: FlaskClient, fake_client: FakeClient, db_path: Path
+    ) -> None:
+        fake_client._error = ApiError("/mapping returned HTTP 503")
+
+        assert client.post(f"/watchlist/{WHIP}/add").status_code == 502
+
+        with Store.open(db_path) as store:
+            assert store.watchlist() == []
+
+    @pytest.mark.parametrize("action", ["add", "remove"])
+    def test_id_too_large_to_store_is_not_found(self, client: FlaskClient, action: str) -> None:
+        assert client.post(f"/watchlist/{10**20}/{action}").status_code == 404
 
 
 @pytest.fixture
@@ -276,14 +312,56 @@ class TestBacktests:
         assert "Starting capital should look like 50m" in page
         assert "Items should be item ids" in page
 
+    def test_every_bad_field_gets_its_own_notice_and_nothing_runs(
+        self, client: FlaskClient, market_db: Path
+    ) -> None:
+        response = client.post("/backtests", data={"days": "0", "fill_share": "150"})
+
+        page = text(response)
+        assert response.status_code == 400
+        assert "Days must be a whole number from 1 to 3,650, got &#39;0&#39;." in page
+        assert "Fill share must be a percentage above 0 and up to 100" in page
+        assert 'value="150"' in page
+        with Store.open(market_db) as store:
+            assert store.backtest_runs() == []
+
+    def test_form_shows_the_defaults(self, client: FlaskClient) -> None:
+        page = text(client.get("/backtests"))
+
+        assert '<option value="margin" selected>' in page
+        assert 'placeholder="7"' in page
+        assert 'placeholder="4"' in page
+
     def test_run_without_data_is_reported(self, client: FlaskClient) -> None:
         response = client.post("/backtests", data={"strategy": "margin"})
 
         assert response.status_code == 400
         assert "The backtest could not run: no 5m data stored yet." in text(response)
 
-    def test_missing_run_is_not_found(self, client: FlaskClient) -> None:
-        assert client.get("/backtests/99").status_code == 404
+    @pytest.mark.parametrize("run_id", [99, 10**20])
+    def test_missing_run_is_not_found(self, client: FlaskClient, run_id: int) -> None:
+        assert client.get(f"/backtests/{run_id}").status_code == 404
+
+    @pytest.mark.parametrize(
+        ("field", "value", "message"),
+        [
+            ("offer_hours", "0.0001", "Offer hours must be from one second to 8,760 hours"),
+            ("offer_hours", "1e308", "Offer hours must be from one second to 8,760 hours"),
+            ("days", str(10**20), "Days must be a whole number from 1 to 3,650"),
+            ("top", str(10**20), "Top items must be a whole number from 1 to 10,000"),
+            ("strategy", "martingale", "Strategy must be one of margin, dip"),
+            ("timestep", "10m", "Windows must be one of 5m, 1h, 6h, 24h"),
+            ("capital", "9" * 400, "Starting capital should look like 50m"),
+            ("items", "\u00b2", "Items should be item ids"),
+        ],
+    )
+    def test_values_out_of_range_are_reported(
+        self, client: FlaskClient, market_db: Path, field: str, value: str, message: str
+    ) -> None:
+        response = client.post("/backtests", data={field: value})
+
+        assert response.status_code == 400
+        assert message in text(response)
 
 
 class TestForms:
@@ -375,6 +453,12 @@ class TestMarketHelpers:
 class TestAlerts:
     def check(self, client: FlaskClient, since: int = 0) -> TestResponse:
         return client.post(f"/alerts/check?since={since}")
+
+    @pytest.mark.parametrize("since", [10**20, -(10**20)])
+    def test_check_accepts_a_since_too_large_to_store(
+        self, client: FlaskClient, since: int
+    ) -> None:
+        assert self.check(client, since=since).status_code == 200
 
     def test_badge_is_hidden_without_alerts(self, client: FlaskClient) -> None:
         page = text(client.get("/watchlist"))
