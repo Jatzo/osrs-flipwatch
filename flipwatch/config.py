@@ -10,6 +10,11 @@ DEFAULT_API_BASE_URL = "https://prices.runescape.wiki/api/v1/osrs"
 DEFAULT_HTTP_TIMEOUT_SECONDS = 10.0
 DEFAULT_DB_PATH = "flipwatch.sqlite3"
 DEFAULT_RETENTION_DAYS = 90
+# Larger settings are typing mistakes, and a huge one cannot be stored as a timestamp.
+MAX_RETENTION_DAYS = 36_500
+MAX_ALERT_COOLDOWN_MINUTES = 525_600
+# The example configuration ships with this in place of a contact.
+USER_AGENT_PLACEHOLDER = "USERNAME"
 
 # Grand Exchange tax, checked against the OSRS Wiki Grand Exchange page in October 2026.
 # The rate rose from 1% to 2% on 29 May 2025. A whole number percentage keeps the
@@ -122,6 +127,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         load_dotenv()
         env = os.environ
 
+    retention_days = _non_negative_int(env, "FLIPWATCH_RETENTION_DAYS", DEFAULT_RETENTION_DAYS)
+    if retention_days > MAX_RETENTION_DAYS:
+        raise ConfigError(
+            f"FLIPWATCH_RETENTION_DAYS must be at most {MAX_RETENTION_DAYS:,}, "
+            f"got {retention_days:,}"
+        )
     return Settings(
         user_agent=env.get("FLIPWATCH_USER_AGENT", "").strip(),
         api_base_url=env.get("FLIPWATCH_API_BASE_URL", DEFAULT_API_BASE_URL).rstrip("/"),
@@ -129,7 +140,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             env, "FLIPWATCH_HTTP_TIMEOUT_SECONDS", DEFAULT_HTTP_TIMEOUT_SECONDS
         ),
         db_path=env.get("FLIPWATCH_DB_PATH", "").strip() or DEFAULT_DB_PATH,
-        retention_days=_non_negative_int(env, "FLIPWATCH_RETENTION_DAYS", DEFAULT_RETENTION_DAYS),
+        retention_days=retention_days,
         alerts=_alert_settings(env),
     )
 
@@ -140,7 +151,13 @@ def require_user_agent(settings: Settings) -> None:
         raise ConfigError(
             "FLIPWATCH_USER_AGENT is not set. The OSRS Wiki blocks generic user agents, "
             "so set it to something that names the project and gives a contact, for example "
-            "'osrs-flipwatch (github.com/USERNAME/osrs-flipwatch)'."
+            "'osrs-flipwatch (github.com/USERNAME/osrs-flipwatch)' with your own name in "
+            f"place of {USER_AGENT_PLACEHOLDER}."
+        )
+    if USER_AGENT_PLACEHOLDER in settings.user_agent:
+        raise ConfigError(
+            f"FLIPWATCH_USER_AGENT still holds the placeholder {USER_AGENT_PLACEHOLDER}. "
+            "Replace it with your own contact, such as your GitHub name."
         )
 
 
@@ -152,8 +169,11 @@ def _alert_settings(env: Mapping[str, str]) -> AlertSettings:
     if min_confidence > 100:
         raise ConfigError(f"FLIPWATCH_ALERT_MIN_CONFIDENCE must be 0 to 100, got {min_confidence}")
     cooldown = _non_negative_int(env, "FLIPWATCH_ALERT_COOLDOWN_MINUTES", defaults.cooldown_minutes)
-    if cooldown == 0:
-        raise ConfigError("FLIPWATCH_ALERT_COOLDOWN_MINUTES must be at least 1")
+    if not 1 <= cooldown <= MAX_ALERT_COOLDOWN_MINUTES:
+        raise ConfigError(
+            "FLIPWATCH_ALERT_COOLDOWN_MINUTES must be 1 to "
+            f"{MAX_ALERT_COOLDOWN_MINUTES:,}, got {cooldown:,}"
+        )
     return AlertSettings(
         min_margin=_non_negative_int(env, "FLIPWATCH_ALERT_MIN_MARGIN", defaults.min_margin),
         min_profit=_non_negative_int(env, "FLIPWATCH_ALERT_MIN_PROFIT", defaults.min_profit),

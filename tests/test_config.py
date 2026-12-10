@@ -129,3 +129,18 @@ def test_alert_settings_are_read() -> None:
 def test_invalid_alert_settings_are_rejected(name: str, value: str) -> None:
     with pytest.raises(ConfigError, match=name):
         load_settings({"FLIPWATCH_USER_AGENT": USER_AGENT, name: value})
+
+
+def test_placeholder_user_agent_is_refused() -> None:
+    settings = load_settings(
+        {"FLIPWATCH_USER_AGENT": "osrs-flipwatch (github.com/USERNAME/osrs-flipwatch)"}
+    )
+
+    with pytest.raises(ConfigError, match="placeholder USERNAME"):
+        require_user_agent(settings)
+
+
+@pytest.mark.parametrize("name", ["FLIPWATCH_RETENTION_DAYS", "FLIPWATCH_ALERT_COOLDOWN_MINUTES"])
+def test_settings_too_large_to_store_are_rejected(name: str) -> None:
+    with pytest.raises(ConfigError, match=name):
+        load_settings({"FLIPWATCH_USER_AGENT": USER_AGENT, name: str(10**20)})
