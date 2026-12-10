@@ -8,7 +8,7 @@ Flipwatch finds Grand Exchange flips in Old School RuneScape that still pay once
 
 ## What this demonstrates
 
-- **API client.** Per-endpoint caching (item data for 24 hours, prices for 60 seconds, item history for 5 minutes) behind a lock so dashboard threads can share it, and a client that refuses to start without a descriptive user agent. Built against saved real responses in [`tests/fixtures/`](tests/fixtures/). See [`flipwatch/api.py`](flipwatch/api.py) and `require_user_agent` in [`flipwatch/config.py`](flipwatch/config.py).
+- **API client.** Per-endpoint caching (item data for 24 hours, latest prices and hourly averages for 60 seconds, item history for 5 minutes) behind a lock so dashboard threads can share it, and a client that refuses to start without a descriptive user agent. Built against saved real responses in [`tests/fixtures/`](tests/fixtures/). See [`flipwatch/api.py`](flipwatch/api.py) and `require_user_agent` in [`flipwatch/config.py`](flipwatch/config.py).
 - **SQLite without an ORM.** Schema versions applied in order inside a transaction and tracked with `PRAGMA user_version`, WAL mode so the dashboard reads while the collector writes, and an alert cooldown enforced by a single `INSERT ... WHERE NOT EXISTS` statement. See `_migrate` and `save_alert` in [`flipwatch/store.py`](flipwatch/store.py).
 - **Exact tax arithmetic.** The Grand Exchange tax is computed in whole coins with integer division, so rounding matches the game: 49 gp pays nothing, 50 gp pays 1. See [`flipwatch/tax.py`](flipwatch/tax.py) and [`tests/test_tax.py`](tests/test_tax.py).
 - **Explainable confidence score.** Log-scaled liquidity multiplied by price stability, each from 0 to 1, so a big margin on a handful of trades scores low and the reason is visible. See `confidence` in [`flipwatch/scanner.py`](flipwatch/scanner.py).
@@ -17,7 +17,7 @@ Flipwatch finds Grand Exchange flips in Old School RuneScape that still pay once
 - **Deterministic thread race test.** It forces the exact interleaving that breaks an unlocked cache, using events rather than sleeps, so it fails every time without the lock instead of now and then. See `test_cache_expiry_is_safe_across_threads` in [`tests/test_api.py`](tests/test_api.py).
 - **Cross-site request protection.** Form posts are refused when the browser's `Origin` or `Sec-Fetch-Site` header shows they came from another site, and redirects only go to paths on the dashboard. See `refuse_cross_site_posts` in [`flipwatch/web/routes.py`](flipwatch/web/routes.py) and `TestCrossSiteRequests` in [`tests/test_web.py`](tests/test_web.py).
 
-There are 444 `pytest` tests, with `respx` standing in for HTTP. GitHub Actions runs `ruff` and the tests on Python 3.12 and 3.13 for every push and pull request.
+There are 522 `pytest` tests, with `respx` standing in for HTTP. GitHub Actions runs `ruff` and the tests on Python 3.12 and 3.13 for every push and pull request.
 
 ## Architecture
 
@@ -61,7 +61,7 @@ copy .env.example .env
 
 On macOS or Linux, activate with `source .venv/bin/activate` and copy with `cp .env.example .env`.
 
-Set `FLIPWATCH_USER_AGENT` in `.env` to something that names the project and gives your own contact, such as your GitHub address. The wiki blocks requests that do not identify themselves.
+Set `FLIPWATCH_USER_AGENT` in `.env` by replacing `USERNAME` with your own contact, such as your GitHub name. The wiki blocks requests that do not identify themselves, and Flipwatch refuses to call it while the placeholder is still there.
 
 ```
 flipwatch scan
@@ -80,7 +80,7 @@ flipwatch scan --f2p --top 50
 
 The scan places a buy offer at the latest instant sell price and a sell offer at the latest instant buy price. The margin is the gap minus the 2% Grand Exchange tax, which is rounded down, capped at 5,000,000 coins per item and waived for a short list of exempt items.
 
-Items are skipped when either price is more than 10 minutes old, when the margin after tax is under 10 coins, when fewer than 50 trades happened on the thinner side in the last hour, or when the potential profit is under 500,000 coins. A margin of a few coins vanishes the moment someone undercuts by one, and a small profit is not worth tying up an offer slot for four hours. Pass `--min-margin 0 --min-profit 0 --min-volume 0` to drop those floors. Items with no listed buy limit are skipped unless you pass `--no-limit-policy volume`. Old school bonds are always left out, because a bond bought on the Grand Exchange becomes untradeable and costs 10% of its value to make tradeable again.
+Items are skipped when either price is more than 10 minutes old, when the margin after tax is under 10 coins, when fewer than 50 trades happened on the thinner side in the last hour, or when the potential profit is under 500,000 coins. A margin of a few coins vanishes the moment someone undercuts by one, and a small profit is not worth tying up an offer slot for four hours. Pass `--min-margin 0 --min-profit 0 --min-volume 0` to drop those floors. On a quiet market nothing may clear the profit floor, in which case the scan says so and `--min-profit 0` shows what there is. Items with no listed buy limit are skipped unless you pass `--no-limit-policy volume`. Old school bonds are always left out, because a bond bought on the Grand Exchange becomes untradeable and costs 10% of its value to make tradeable again.
 
 Quantity is the lower of the buy limit and 10% of last hour's volume on the thinner side, and potential profit is margin times quantity.
 
